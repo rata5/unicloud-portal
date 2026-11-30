@@ -206,8 +206,38 @@ class StagingToolsTests {
                 .andExpect(jsonPath("$.roleDefaults.DEAN[0]").value("COURSE_OFFERING_READ"))
                 .andExpect(jsonPath("$.roleDefaults.DEAN[1]").value("STUDENT_PROFILE_READ_FACULTY"))
                 .andExpect(jsonPath("$.roleDefaults.DEAN.length()").value(2))
-                .andExpect(jsonPath("$.permissions.length()").value(11))
-                .andExpect(jsonPath("$.permissions[10]").value("STUDENT_PROFILE_READ_FACULTY"));
+                .andExpect(jsonPath("$.permissions.length()").value(15))
+                .andExpect(jsonPath("$.permissions[10]").value("STUDENT_PROFILE_READ_FACULTY"))
+                .andExpect(jsonPath("$.permissions[11]").value("EVENT_CREATE_MODIFY"))
+                .andExpect(jsonPath("$.permissions[14]").value("LOST_ITEM_CREATE_MODIFY_ANY"));
+    }
+
+    @Test
+    void theEventCanteenAndLostItemPermissionsAreStoredAndListedInBitOrder() throws Exception {
+        // Given out of order, with one old permission, so the answer shows the bit order
+        long id = json.readTree(mockMvc.perform(post("/api/v1/staging/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(userJson(uniqueEmail(), "STUDENT", """
+                                ["LOST_ITEM_CREATE_MODIFY_ANY", "EVENT_CREATE_MODIFY", "COURSE_OFFERING_READ"]""", null)))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        mockMvc.perform(put("/api/v1/staging/users/" + id + "/permissions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"permissions": ["CANTEEN_MENU_CREATE_MODIFY", "EVENT_CREATE_MODIFY_ANY",
+                                                 "LOST_ITEM_CREATE_MODIFY_ANY", "EVENT_CREATE_MODIFY"]}"""))
+                .andExpect(status().isOk());
+
+        // Read back from the database, not from the answer to the change
+        String self = "$[?(@.id == " + id + ")]";
+        mockMvc.perform(get("/api/v1/staging/users"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(self + ".permissions.length()").value(4))
+                .andExpect(jsonPath(self + ".permissions[0]").value("EVENT_CREATE_MODIFY"))
+                .andExpect(jsonPath(self + ".permissions[1]").value("EVENT_CREATE_MODIFY_ANY"))
+                .andExpect(jsonPath(self + ".permissions[2]").value("CANTEEN_MENU_CREATE_MODIFY"))
+                .andExpect(jsonPath(self + ".permissions[3]").value("LOST_ITEM_CREATE_MODIFY_ANY"));
     }
 
     @Test

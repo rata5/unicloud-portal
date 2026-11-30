@@ -23,7 +23,14 @@ public enum Permission {
 
     // A dean's view of the students of their own faculty (docs/adr/0002-grow-the-sso-contract.md).
     // Bits never change: modules and stored masks depend on them. A new permission takes the next bit.
-    STUDENT_PROFILE_READ_FACULTY(10);
+    STUDENT_PROFILE_READ_FACULTY(10),
+
+    // For other UniCloud modules: the portal only stores and issues these, it has no events,
+    // menus or lost items of its own. No role holds them by default (docs/sso.md).
+    EVENT_CREATE_MODIFY(11),
+    EVENT_CREATE_MODIFY_ANY(12),
+    CANTEEN_MENU_CREATE_MODIFY(13),
+    LOST_ITEM_CREATE_MODIFY_ANY(14);
 
     private final int bitPosition;
 

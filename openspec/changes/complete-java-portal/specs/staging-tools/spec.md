@@ -19,7 +19,7 @@ The staging API SHALL keep the Java routes and shapes, with no sign-in: `GET /ap
 
 #### Scenario: Roles listing
 - **WHEN** a team calls `GET /api/v1/staging/roles`
-- **THEN** `permissions` has 11 names and `roleDefaults.DEAN` is `["COURSE_OFFERING_READ", "STUDENT_PROFILE_READ_FACULTY"]`
+- **THEN** `permissions` has 15 names and `roleDefaults.DEAN` is `["COURSE_OFFERING_READ", "STUDENT_PROFILE_READ_FACULTY"]`
 
 #### Scenario: Register a module from the API
 - **WHEN** a team posts `{"clientId": "module-x", "name": "X", "redirectUris": ["http://localhost:3000/cb"]}`

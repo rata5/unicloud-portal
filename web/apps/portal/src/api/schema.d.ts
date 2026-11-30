@@ -545,7 +545,7 @@ export interface components {
          * @description Lists are in this (bit) order. More may come
          * @enum {string}
          */
-        Permission: "STAFF_CREATE" | "STUDENT_CREATE" | "STUDENT_PROFILE_READ_OWN" | "STUDENT_PROFILE_READ_ANY" | "STUDENT_PROFILE_READ_ENROLLED" | "COURSE_CREATE_MODIFY" | "COURSE_OFFERING_READ" | "COURSE_OFFERING_CREATE_MODIFY" | "ENROLLMENT_REQUEST_CREATE" | "ENROLLMENT_REQUEST_ACCEPT_REJECT" | "STUDENT_PROFILE_READ_FACULTY";
+        Permission: "STAFF_CREATE" | "STUDENT_CREATE" | "STUDENT_PROFILE_READ_OWN" | "STUDENT_PROFILE_READ_ANY" | "STUDENT_PROFILE_READ_ENROLLED" | "COURSE_CREATE_MODIFY" | "COURSE_OFFERING_READ" | "COURSE_OFFERING_CREATE_MODIFY" | "ENROLLMENT_REQUEST_CREATE" | "ENROLLMENT_REQUEST_ACCEPT_REJECT" | "STUDENT_PROFILE_READ_FACULTY" | "EVENT_CREATE_MODIFY" | "EVENT_CREATE_MODIFY_ANY" | "CANTEEN_MENU_CREATE_MODIFY" | "LOST_ITEM_CREATE_MODIFY_ANY";
         PortalError: {
             /** @enum {string} */
             error: "unauthenticated" | "password_change_required" | "forbidden" | "not_found" | "invalid" | "conflict" | "server_error";
