@@ -220,6 +220,17 @@ The claims are in the `id_token`, and `/userinfo` returns the same ones for the 
 
 **Who is who.** A teacher is `TEACHER`; the portal has no separate "professor". A dean (`DEAN`) leads one faculty and by default holds `STUDENT_PROFILE_READ_FACULTY` (the students of that faculty) and `COURSE_OFFERING_READ`. A faculty has at most one dean. The shared identifier of a course across UniCloud is its **course code**, for example `MATH1`.
 
+**Permissions for other modules.** Four permissions exist only for modules. The portal has no events, menus or lost items of its own. It stores these permissions and puts them in the token. Your module decides what they allow.
+
+| Permission | Bit | Meant for |
+|---|---|---|
+| `EVENT_CREATE_MODIFY` | 11 | Create events and change your own |
+| `EVENT_CREATE_MODIFY_ANY` | 12 | Change any event, also those of other users |
+| `CANTEEN_MENU_CREATE_MODIFY` | 13 | Create and change the canteen menu |
+| `LOST_ITEM_CREATE_MODIFY_ANY` | 14 | Change any lost item entry, also those of other users |
+
+No role has them by default, so a user holds one only when it is given to them. On staging, use the staging tools (see [Testing a module against staging](#testing-a-module-against-staging)).
+
 The ID token travels again in the logout URL (`id_token_hint`), where proxies may log it. That is one more reason to ask only for the scopes you use.
 
 A user who is disabled or deleted gets no new tokens: the exchange fails with `invalid_grant`.
@@ -334,7 +345,7 @@ curl -X POST <staging>/api/v1/staging/users -H 'Content-Type: application/json' 
 | `DEAN` | `STUDENT_PROFILE_READ_FACULTY`, `COURSE_OFFERING_READ` |
 | `ADMIN` | `STAFF_CREATE` |
 
-On staging any user can have any mix of the eleven permissions, whatever the role. A token carries the permissions the user had when it was issued, so log in again after changing them.
+On staging any user can have any mix of the fifteen permissions, whatever the role. A token carries the permissions the user had when it was issued, so log in again after changing them.
 
 ## Going to production
 
