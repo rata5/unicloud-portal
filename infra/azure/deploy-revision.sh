@@ -42,6 +42,15 @@ T0=$SECONDS
 log() { printf '[%4ds] %s\n' $((SECONDS - T0)) "$*"; }
 ca() { az containerapp "$@" -n "$APP" -g "$RG"; }
 
+# Blue-green needs Multiple revision mode: in Single mode Azure won't split or pin traffic.
+# Switching is an app-wide setting, so it starts no new revision and the running one keeps all
+# the traffic. Production was created in Single mode, so its first release switches it, once.
+mode=$(ca show --query properties.configuration.activeRevisionsMode -o tsv)
+if [[ "${mode,,}" != "multiple" ]]; then
+  log "$APP is in '$mode' revision mode: switching it to Multiple (the running revision keeps all the traffic)"
+  ca revision set-mode --mode multiple -o none
+fi
+
 APP_URL="https://$(ca show --query properties.configuration.ingress.fqdn -o tsv)"
 
 # ---------------------------------------------------------------- 1. pin the traffic to the live revision
