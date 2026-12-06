@@ -42,11 +42,6 @@ T0=$SECONDS
 log() { printf '[%4ds] %s\n' $((SECONDS - T0)) "$*"; }
 ca() { az containerapp "$@" -n "$APP" -g "$RG"; }
 
-mode=$(ca show --query properties.configuration.activeRevisionsMode -o tsv)
-if [[ "${mode,,}" != "multiple" ]]; then
-  echo "$APP is in '$mode' revision mode. Run infra/up.sh first: it switches the app to Multiple." >&2
-  exit 1
-fi
 APP_URL="https://$(ca show --query properties.configuration.ingress.fqdn -o tsv)"
 
 # ---------------------------------------------------------------- 1. pin the traffic to the live revision
