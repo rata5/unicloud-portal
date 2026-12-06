@@ -1,7 +1,9 @@
 # Tests every pull request against MySQL 8.4 (production's database) and PostgreSQL 17
-# (staging's). Every merge to main also builds the image, deploys staging on Render at once,
-# and deploys production on Azure Container Apps once a reviewer approves it (the "production"
-# environment). There is one branch: main.
+# (staging's), and checks that the version live in production still starts on the new schema.
+# Every merge to main builds one image, pushes it by digest with a signed provenance record,
+# deploys staging on Render, and releases production on Azure Container Apps (the "production"
+# environment): blue-green, with automatic rollback.
+# There is one branch: main.
 name: build-and-deploy
 
 on:
@@ -9,11 +11,14 @@ on:
   push:
     branches: [main]
 
+# Jobs get only the rights they ask for below
+permissions:
+  contents: read
+
 env:
-  RESOURCE_GROUP: unicloud-rg           # must match setup-azure.sh
-  CONTAINER_ENV: unicloud-env           # must match setup-azure.sh
+  RESOURCE_GROUP: unicloud-rg           # infra/up.sh prod
   CONTAINER_APP: unicloud-portal
-  GHCR_USERNAME: rata5  # the account that owns the GHCR_PAT token
+  IMAGE_NAME: ghcr.io/rata5/unicloud-portal
 
 jobs:
   test:
@@ -118,30 +123,141 @@ jobs:
     permissions:
       contents: read
       packages: write                    # push images to GitHub Container Registry
+      id-token: write                    # sign the provenance attestation
+      attestations: write
     outputs:
-      image: ${{ steps.tag.outputs.image }}
+      image: ${{ steps.image.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Pick image name
-        id: tag
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-
-      - name: Build
-        run: docker build --build-arg GIT_SHA="$GITHUB_SHA" -t "${{ steps.tag.outputs.image }}" .
-
-      - name: Push (main only)
+      - name: Log in to GHCR (main only)
         if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (and push on main)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # One plain image manifest; where it came from is recorded by the attestation below
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Production runs the image by digest: the bytes that passed the tests, never a moved tag
+      - name: The image by digest
+        id: image
+        if: github.ref == 'refs/heads/main'
+        run: echo "ref=${IMAGE_NAME}@${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest where the image came from (repository, workflow, commit)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  # Old and new replicas share the database during every release, and a rollback runs the old
+  # code on the new schema. This starts the version live in production on a database migrated
+  # by this change. If Hibernate's schema check fails, the change must be split (README,
+  # "Changing the database").
+  compat:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    services:
+      mysql:
+        image: mysql:8.4
         env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: unicloud
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ptest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: jdbc:mysql://127.0.0.1:3306/unicloud?user=root&password=test&sslMode=REQUIRED
+      PRODUCTION_URL: ${{ vars.PORTAL_URL_PRODUCTION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Which version is live in production?
+        id: live
+        run: |
+          LIVE=$(curl -fsS --max-time 10 "$PRODUCTION_URL/health" | jq -r '.version // empty' || true)
+          if [[ ! "$LIVE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::Could not read production's commit from $PRODUCTION_URL/health (variable PORTAL_URL_PRODUCTION); skipping the check"
+            LIVE=""
+          fi
+          echo "sha=$LIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Migrate a fresh database with this change
+        if: steps.live.outputs.sha != ''
+        run: |
+          mkdir -p secrets
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out secrets/private.pem 2> /dev/null
+          openssl pkey -in secrets/private.pem -pubout -out secrets/public.pem
+          chmod +x mvnw && ./mvnw -B -q -DskipTests package
+          java -jar target/*.jar > new.log 2>&1 &
+          ok=false
+          for i in $(seq 1 90); do
+            if curl -fsS localhost:8080/health > /dev/null 2>&1; then ok=true; break; fi
+            sleep 2
+          done
+          kill %1 || true
+          [[ "$ok" == "true" ]] || { tail -80 new.log; echo "::error::This change does not start on a fresh MySQL"; exit 1; }
+
+      - name: Start production's version on the new schema
+        if: steps.live.outputs.sha != ''
+        env:
+          LIVE: ${{ steps.live.outputs.sha }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "${{ steps.tag.outputs.image }}"
+          docker run -d --name live --network host -e DATABASE_URL -e SERVER_PORT=8081 \
+            -e APP_JWT_PRIVATE_KEY="$(cat secrets/private.pem)" -e APP_JWT_PUBLIC_KEY="$(cat secrets/public.pem)" \
+            "${IMAGE_NAME}:${LIVE}"
+          ok=false
+          for i in $(seq 1 90); do
+            if curl -fsS localhost:8081/health > /dev/null 2>&1; then ok=true; break; fi
+            sleep 2
+          done
+          docker logs live > live.log 2>&1 || true
+          docker rm -f live > /dev/null
+          if [[ "$ok" != "true" ]]; then
+            grep -iE "schema-validation|missing (column|table)|flyway|error" live.log | head -20 || true
+            echo "::error::Production's version ${LIVE::7} does not start on this change's schema. Add first, remove in a later release."
+            exit 1
+          fi
+          echo "Production's version ${LIVE::7} starts on this change's schema: both can run side by side." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Render builds staging itself from this commit. The deploy hook names the exact commit, so
-  # staging never runs code whose PostgreSQL tests failed. Production doesn't wait for this job.
+  # staging never runs code whose PostgreSQL tests failed.
   deploy-staging:
-    needs: [test-postgres, build]
+    needs: [test-postgres, build, compat]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging
@@ -161,23 +277,35 @@ jobs:
           echo "Render is deploying $GITHUB_SHA to staging. It takes a few minutes." | tee -a "$GITHUB_STEP_SUMMARY"
 
   deploy:
-    needs: build
+    needs: [build, compat]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # The job waits here until a reviewer of the "production" environment approves it
-    # (Settings, Environments). Approve after checking the change on staging. When a newer
-    # merge arrives, GitHub cancels the older deploy still waiting, so approving always
-    # ships the latest main.
+    # Logs in to Azure as the deployer through the "production" environment's credential (OIDC,
+    # nothing stored in GitHub). Reviewers added to that environment would make it wait here.
     environment:
       name: production
-      url: ${{ steps.live.outputs.url }}
-    concurrency: production              # never run two deploys at once
+      url: ${{ steps.release.outputs.url }}
+    concurrency: production              # never two releases at once
     permissions:
       contents: read
-      id-token: write                    # lets the job log in to Azure without a stored password
+      id-token: write                    # log in to Azure without a stored password
+      packages: read
+      attestations: read
     env:
       IMAGE: ${{ needs.build.outputs.image }}
+      MYSQL_SERVER: ${{ vars.MYSQL_SERVER }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                 # to see which migrations are new since the live version
+
+      - name: Check the image was built by this repository's pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          gh attestation verify "oci://${IMAGE}" --repo "$GITHUB_REPOSITORY"
+
       - name: Log in to Azure
         uses: azure/login@v2
         with:
@@ -185,73 +313,28 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Deploy (the first run creates the app)
-        env:
-          GHCR_PAT: ${{ secrets.GHCR_PAT }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          # The RSA key pair the app signs login tokens with (PEM text). Every replica must use
-          # the same pair, or a token issued by one replica is rejected by the next.
-          JWT_PRIVATE_KEY: ${{ secrets.JWT_PRIVATE_KEY }}
-          JWT_PUBLIC_KEY: ${{ secrets.JWT_PUBLIC_KEY }}
+      - name: Back up the database first if this release brings migrations
         run: |
-          if [[ -z "$JWT_PRIVATE_KEY" || -z "$JWT_PUBLIC_KEY" ]]; then
-            echo "Add the JWT_PRIVATE_KEY and JWT_PUBLIC_KEY repository secrets (see the README's 'The pipeline')" >&2
-            exit 1
-          fi
           az extension add --name containerapp --upgrade --only-show-errors
-          # The app reads app.jwt.private-key / app.jwt.public-key; Spring maps these variables to
-          # them and accepts the PEM text directly, so no key file is needed in the image.
-          # LOGGING_STRUCTURED_FORMAT_CONSOLE: one JSON object per log line, for the request log
-          # that docs/slo.md measures (RequestLogFilter)
-          ENV_VARS=(DATABASE_URL=secretref:db-url
-                    APP_JWT_PRIVATE_KEY=secretref:jwt-private-key
-                    APP_JWT_PUBLIC_KEY=secretref:jwt-public-key
-                    LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs)
-          if az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" > /dev/null 2>&1; then
-            # Single sign-on tokens name the portal's public address as their issuer
-            # (docs/sso.md). A brand-new app has no address yet; until the next deploy the app
-            # works it out from each request.
-            FQDN=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-              --query properties.configuration.ingress.fqdn -o tsv)
-            ENV_VARS+=(APP_SSO_ISSUER="https://$FQDN")
-            az containerapp secret set -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-              --secrets db-url="$DATABASE_URL" jwt-private-key="$JWT_PRIVATE_KEY" jwt-public-key="$JWT_PUBLIC_KEY" \
-              --output none
-            # Java needs 0.5 vCPU and 1 GiB per replica; setting it on every deploy keeps it that way
-            az containerapp update -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-              --image "$IMAGE" --cpu 0.5 --memory 1.0Gi \
-              --set-env-vars "${ENV_VARS[@]}" \
-              --output none
+          URL="https://$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)"
+          LIVE=$(curl -fsS --max-time 10 "$URL/health" | jq -r '.version // empty' || true)
+          if [[ -n "$LIVE" ]] && git cat-file -e "${LIVE}^{commit}" 2> /dev/null \
+             && git diff --quiet "$LIVE" "$GITHUB_SHA" -- src/main/resources/db/migration; then
+            echo "No new migrations since ${LIVE::7}: no backup needed"
           else
-            # At least 2 replicas (no single point of failure), up to 10 when a replica
-            # has more than 20 requests in flight
-            az containerapp create -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" \
-              --environment "$CONTAINER_ENV" \
-              --image "$IMAGE" --target-port 8080 --ingress external \
-              --registry-server ghcr.io --registry-username "$GHCR_USERNAME" --registry-password "$GHCR_PAT" \
-              --cpu 0.5 --memory 1.0Gi \
-              --min-replicas 2 --max-replicas 10 \
-              --scale-rule-name http-rush --scale-rule-type http --scale-rule-http-concurrency 20 \
-              --secrets db-url="$DATABASE_URL" jwt-private-key="$JWT_PRIVATE_KEY" jwt-public-key="$JWT_PUBLIC_KEY" \
-              --env-vars "${ENV_VARS[@]}" \
-              --output none
+            SERVER="${MYSQL_SERVER:-$(az mysql flexible-server list -g "$RESOURCE_GROUP" --query "[0].name" -o tsv)}"
+            NAME="pre-${GITHUB_SHA::7}-${GITHUB_RUN_ATTEMPT}"
+            az mysql flexible-server backup create -g "$RESOURCE_GROUP" -n "$SERVER" --backup-name "$NAME" -o none
+            echo "On-demand backup $NAME of $SERVER taken before the release" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Check the new version is live
-        id: live
+      - name: Release (blue-green, automatic rollback)
+        id: release
         run: |
-          URL="https://$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)"
-          for attempt in $(seq 1 30); do
-            BODY=$(curl -fsS "$URL/health" || true)
-            if [[ "$BODY" == *"$GITHUB_SHA"* ]]; then
-              echo "Live at $URL" | tee -a "$GITHUB_STEP_SUMMARY"
-              echo "url=$URL" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "The new version did not answer within 5 minutes" >&2
-          exit 1
+          echo "url=https://$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)" >> "$GITHUB_OUTPUT"
+          infra/azure/deploy-revision.sh --rg "$RESOURCE_GROUP" --app "$CONTAINER_APP" --image "$IMAGE" \
+            --suffix "c${GITHUB_SHA::7}-${GITHUB_RUN_ATTEMPT}" --expect-version "$GITHUB_SHA" \
+            --canary 20 --canary-seconds 60 --bake-seconds 300
 
   function:
     runs-on: ubuntu-latest
@@ -288,14 +371,14 @@ jobs:
         run: docker build -t document-check functions/document-check
 
   deploy-staging-check:
-    needs: function
+    needs: [function, test]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging
     concurrency: staging-check
     permissions:
       contents: read
-      id-token: write                    
+      id-token: write
     env:
       DEPLOY_ENV: staging
       PORTAL_URL: ${{ vars.PORTAL_URL_STAGING }}
@@ -325,6 +408,7 @@ jobs:
         run: infra/deploy-function.sh
 
   deploy-staging-site:
+    needs: [test, web]                   # nothing reaches an environment before the tests pass
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging
@@ -350,14 +434,14 @@ jobs:
         run: echo "::warning::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set, so the public site was not deployed"
 
   deploy-check:
-    needs: function
+    needs: [function, test]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     concurrency: production-check
     permissions:
       contents: read
-      id-token: write                    
+      id-token: write
     env:
       DEPLOY_ENV: prod
       PORTAL_URL: ${{ vars.PORTAL_URL_PRODUCTION }}
@@ -387,6 +471,7 @@ jobs:
         run: infra/deploy-function.sh
 
   deploy-site:
+    needs: [test, web]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
