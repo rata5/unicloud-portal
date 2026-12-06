@@ -31,6 +31,43 @@ APP_URL="https://$(ca show --query properties.configuration.ingress.fqdn -o tsv)
 BAD=$(ca revision list --query "sort_by([?properties.trafficWeight > \`0\`], &properties.trafficWeight)[-1].name" -o tsv)
 log "Live now: $BAD, version $(curl -fsS --max-time 5 "$APP_URL/health" | jq -r .version 2> /dev/null || echo unknown)"
 
+mode=$(ca show --query properties.configuration.activeRevisionsMode -o tsv)
+if [[ "${mode,,}" != "multiple" ]]; then
+  # Single revision mode (express): no other revision runs to take the traffic, so start an earlier
+  # image again; Azure keeps the current version on the traffic until the new revision is ready.
+  # --to takes an image (ghcr.io/...) or a revision name; without it, the newest earlier revision.
+  served_version() { curl -fsS --max-time 5 "$APP_URL/health" 2> /dev/null | sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p'; }
+  NOW=$(served_version)
+  if [[ "$TARGET" == */* ]]; then
+    IMAGE="$TARGET"
+  else
+    if [[ -z "$TARGET" ]]; then
+      LIVE=$(ca show --query properties.latestReadyRevisionName -o tsv)
+      LIVE_CREATED=$(ca revision show --revision "$LIVE" --query properties.createdTime -o tsv)
+      TARGET=$(ca revision list --all --query "sort_by(@, &properties.createdTime)[].[name, properties.createdTime]" -o tsv \
+        | awk -v live="$LIVE_CREATED" -v name="$LIVE" '$2 < live && $1 != name {t = $1} END {print t}')
+    fi
+    [[ -n "$TARGET" ]] || { echo "No earlier revision to take an image from. Give one with --to <image>: the summary of the release that replaced it shows it as 'Previous image'." >&2; exit 1; }
+    IMAGE=$(ca revision show --revision "$TARGET" --query "properties.template.containers[0].image" -o tsv)
+  fi
+  LIVE_IMAGE=$(ca revision show --revision "$(ca show --query properties.latestReadyRevisionName -o tsv)" \
+    --query "properties.template.containers[0].image" -o tsv)
+  [[ "$IMAGE" != "$LIVE_IMAGE" ]] || { echo "$IMAGE is the image that is live now; name an earlier one with --to <image>" >&2; exit 1; }
+  log "Rolling back to $IMAGE; version ${NOW:0:7} keeps the traffic until the new revision is ready"
+  t=$SECONDS
+  ca update --image "$IMAGE" -o none
+  for attempt in $(seq 1 60); do
+    seen=$(served_version)
+    if [[ -n "$seen" && "$seen" != "$NOW" && "$(served_version)" == "$seen" && "$(served_version)" == "$seen" ]]; then break; fi
+    [[ $attempt -lt 60 ]] || { echo "The main address still serves ${NOW:0:7} after 10 minutes" >&2; exit 1; }
+    sleep 10
+  done
+  SWITCH=$((SECONDS - t))
+  log "The main address now serves version ${seen:0:7}"
+  log "Rollback done: $((SECONDS - T0)) s in total, of which $SWITCH s for the image to start and take the traffic"
+  exit 0
+fi
+
 if [[ -z "$TARGET" ]]; then
   # The previous revision while it still runs: active, with no traffic
   TARGET=$(ca revision list --query "reverse(sort_by([?properties.active && properties.trafficWeight == \`0\`], &properties.createdTime))[0].name" -o tsv)
