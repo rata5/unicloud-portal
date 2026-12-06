@@ -17,6 +17,12 @@ WORKDIR /src
 COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
 RUN chmod +x mvnw && ./mvnw -B -q dependency:go-offline
+# Application Insights Java agent (Task 6): requests, SQL calls and logs as OpenTelemetry traces,
+# with no code change. It stays off unless JAVA_TOOL_OPTIONS loads it, which only Azure sets.
+ARG AI_AGENT_VERSION=3.7.9
+RUN ./mvnw -B -q dependency:copy -Dartifact=com.microsoft.azure:applicationinsights-agent:${AI_AGENT_VERSION} \
+        -DoutputDirectory=/agent \
+ && mv /agent/applicationinsights-agent-${AI_AGENT_VERSION}.jar /agent/applicationinsights-agent.jar
 COPY src/ src/
 # The built app and the UI package become static files of the jar (AppHostingController)
 COPY --from=web /src/web/apps/portal/dist/ src/main/resources/static/app/
@@ -28,11 +34,14 @@ RUN ./mvnw -B -q -DskipTests package && cp target/*.jar app.jar
 RUN java -Djarmode=tools -jar app.jar extract --layers --destination /layers
 
 # Modules found by jdeps, plus ones looked up by name at runtime, which jdeps can't see:
-# jdk.charsets (extra charsets for the MySQL connector), jdk.zipfs and jdk.management.
-RUN MODULES="$(jdeps --ignore-missing-deps -q --recursive --multi-release 25 --print-module-deps \
+# jdk.charsets (extra charsets for the MySQL connector), jdk.zipfs and jdk.management; and what
+# the agent needs: java.instrument (-javaagent), jdk.unsupported and java.net.http.
+RUN FOUND="$(jdeps --ignore-missing-deps -q --recursive --multi-release 25 --print-module-deps \
         --class-path '/layers/dependencies/lib/*' /layers/application/app.jar)" \
- && echo "jdeps modules: $MODULES" \
- && jlink --add-modules "$MODULES,jdk.charsets,jdk.zipfs,jdk.management" \
+ && MODULES="$(echo "$FOUND,jdk.charsets,jdk.zipfs,jdk.management,java.instrument,jdk.unsupported,java.net.http" \
+        | tr ',' '\n' | sort -u | tr '\n' ',' | sed 's/,$//')" \
+ && echo "modules: $MODULES" \
+ && jlink --add-modules "$MODULES" \
         --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
         --output /jre
 
@@ -46,6 +55,7 @@ COPY --from=build /layers/dependencies/ ./
 COPY --from=build /layers/spring-boot-loader/ ./
 COPY --from=build /layers/snapshot-dependencies/ ./
 COPY --from=build /layers/application/ ./
+COPY --from=build /agent/applicationinsights-agent.jar ./applicationinsights-agent.jar
 ARG GIT_SHA=dev
 ENV GIT_SHA=$GIT_SHA
 EXPOSE 8080

@@ -1,0 +1,54 @@
+# Weekly dump of production's MongoDB (Task 5). Atlas has no free backups for M0 clusters, so
+# this is the backup: mongodump into the private backups bucket, which deletes dumps after 35
+# days. It logs in to Google Cloud as mongo-backup, which can only add files to that bucket.
+# Turn it on when the portal starts writing to MongoDB (Part 7); the guide's Task 5 sets it up.
+name: mongo-backup
+
+on:
+  schedule:
+    - cron: '17 2 * * 0'                 # Sundays, 02:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    environment: backup                  # no reviewers, so the schedule is not held for approval
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Is the backup set up?
+        id: ready
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_BACKUP_URI }}
+          BACKUP_SA: ${{ vars.GCP_BACKUP_SA }}
+        run: |
+          if [[ -z "$MONGODB_URI" || -z "$BACKUP_SA" ]]; then
+            echo "::warning::MONGODB_BACKUP_URI or GCP_BACKUP_SA is not set, so there is nothing to dump yet (guide, Task 5)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: google-github-actions/auth@v2
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BACKUP_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+        if: steps.ready.outputs.ok == 'true'
+
+      - name: Dump and upload
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_BACKUP_URI }}
+          BUCKET: ${{ vars.GCP_PROJECT_ID }}-backups-prod
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/out" mongo:8.0 mongodump --uri="$MONGODB_URI" --archive=/out/dump.archive --gzip
+          NAME="mongo-$(date -u +%Y%m%d-%H%M).archive.gz"
+          gcloud storage cp dump.archive "gs://$BUCKET/$NAME"
+          echo "Dumped to gs://$BUCKET/$NAME ($(du -h dump.archive | cut -f1))" | tee -a "$GITHUB_STEP_SUMMARY"

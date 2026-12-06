@@ -34,3 +34,11 @@ build/
 
 ### JWT Token keypair ###
 /secrets
+
+loadtest/users.csv
+loadtest/*-summary.json
+drill-report-*.md
+infra/terraform/.terraform/
+infra/terraform/.terraform.lock.hcl.bak
+infra/terraform/*.tfstate*
+infra/terraform/tfplan

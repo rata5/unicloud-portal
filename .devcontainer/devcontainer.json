@@ -1,0 +1,24 @@
+{
+  "name": "UniCloud portal",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/java:1": { "version": "25", "jdkDistro": "tem" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/azure-cli:1": { "installBicep": true },
+    "ghcr.io/devcontainers/features/terraform:1": {},
+    "ghcr.io/dhoeric/features/google-cloud-cli:1": {}
+  },
+  "containerEnv": {
+    "AZURE_EXTENSION_USE_DYNAMIC_INSTALL": "yes_without_prompt",
+    "AZURE_EXTENSION_RUN_AFTER_DYNAMIC_INSTALL": "true"
+  },
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y jq",
+  "forwardPorts": [8080, 5173],
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-azuretools.vscode-bicep", "hashicorp.terraform", "vscjava.vscode-java-pack"]
+    }
+  }
+}
