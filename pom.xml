@@ -110,7 +110,7 @@
 		<dependency>
 			<groupId>org.bouncycastle</groupId>
 			<artifactId>bcprov-jdk18on</artifactId>
-			<version>1.81</version>
+			<version>1.87</version>
 		</dependency>
 		<!-- The API reference: OpenAPI 3.1 at /openapi.json and Swagger UI at /api-docs.
 		     springdoc 3.x is the line for Spring Boot 4; 3.2.0 is built against Boot 4.1.2 -->
