@@ -16,7 +16,13 @@ FROM eclipse-temurin:25-jdk-alpine AS build
 WORKDIR /src
 COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
-RUN chmod +x mvnw && ./mvnw -B -q dependency:go-offline
+RUN chmod +x mvnw \
+ && for pause in 30 60 120 0; do \
+      ./mvnw -B -q dependency:go-offline && exit 0; \
+      [ "$pause" -gt 0 ] || exit 1; \
+      echo "Maven download failed (Maven Central rate limits with 429 when busy); trying again in ${pause}s" >&2; \
+      sleep "$pause"; \
+    done
 # Application Insights Java agent (Task 6): requests, SQL calls and logs as OpenTelemetry traces,
 # with no code change. It stays off unless JAVA_TOOL_OPTIONS loads it, which only Azure sets.
 ARG AI_AGENT_VERSION=3.7.9
