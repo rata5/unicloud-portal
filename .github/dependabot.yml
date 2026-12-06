@@ -1,25 +1,56 @@
-# Weekly update pull requests: actions, Maven, npm and the Docker base images (Task 1).
+# Weekly update pull requests: Maven, npm, the Docker base images and actions (Task 1).
 # They go through the same pipeline as any change; nothing merges itself.
+# Each ecosystem runs at its own hour on Monday night, and minor and patch updates come as one
+# grouped pull request, so a run starts a few pipelines instead of a dozen in the same minute
+# (12 at once got the image build rate-limited by Maven Central on 6 Dec 2026). Major updates
+# and Spring Boot, which usually need code changes, keep a pull request of their own.
 version: 2
 updates:
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-    groups:
-      actions:
-        patterns: ["*"]
   - package-ecosystem: maven
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+      time: "02:00"
+      timezone: Europe/Sofia
+    open-pull-requests-limit: 3
+    groups:
+      maven:
+        patterns: ["*"]
+        exclude-patterns: ["org.springframework.boot:*"]
+        update-types: ["minor", "patch"]
+
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+      time: "03:00"
+      timezone: Europe/Sofia
+    open-pull-requests-limit: 3
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "04:00"
+      timezone: Europe/Sofia
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Europe/Sofia
+    groups:
+      actions:
+        patterns: ["*"]
