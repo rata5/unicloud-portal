@@ -46,7 +46,7 @@ RUN FOUND="$(jdeps --ignore-missing-deps -q --recursive --multi-release 25 --pri
         --output /jre
 
 # Run stage: plain Alpine, the trimmed runtime and the app layers
-FROM alpine:3.23
+FROM alpine:3.24
 ENV JAVA_HOME=/opt/java
 ENV PATH="$JAVA_HOME/bin:$PATH"
 COPY --from=build /jre $JAVA_HOME
