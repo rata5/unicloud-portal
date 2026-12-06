@@ -42,13 +42,16 @@ T0=$SECONDS
 log() { printf '[%4ds] %s\n' $((SECONDS - T0)) "$*"; }
 ca() { az containerapp "$@" -n "$APP" -g "$RG"; }
 
-# Blue-green needs Multiple revision mode: in Single mode Azure won't split or pin traffic.
-# Switching is an app-wide setting, so it starts no new revision and the running one keeps all
-# the traffic. Production was created in Single mode, so its first release switches it, once.
+# Blue-green with a canary needs Multiple revision mode. Express environments, where Microsoft
+# moved production, only run Single mode, which can't split traffic: release-single.sh releases
+# there with Azure's own switch, which moves the traffic once the new revision is ready.
 mode=$(ca show --query properties.configuration.activeRevisionsMode -o tsv)
 if [[ "${mode,,}" != "multiple" ]]; then
-  log "$APP is in '$mode' revision mode: switching it to Multiple (the running revision keeps all the traffic)"
-  ca revision set-mode --mode multiple -o none
+  [[ -z "$PROMOTE" ]] || { echo "--promote needs Multiple revision mode; $APP is in '$mode'" >&2; exit 2; }
+  opts=(--rg "$RG" --app "$APP" --image "$IMAGE" --suffix "$SUFFIX" --expect-version "$EXPECT_VERSION" --bake-seconds "$BAKE_SECONDS")
+  [[ "$AUTO_ROLLBACK" == "true" ]] || opts+=(--no-auto-rollback)
+  for e in "${ENV_VARS[@]}"; do opts+=(--set-env "$e"); done
+  exec bash "$(dirname "$0")/release-single.sh" "${opts[@]}"
 fi
 
 APP_URL="https://$(ca show --query properties.configuration.ingress.fqdn -o tsv)"
