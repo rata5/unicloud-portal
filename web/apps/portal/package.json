@@ -11,21 +11,21 @@
     "gen:api": "openapi-typescript ../../../openspec/changes/react-hypermedia-ui/portal-api.openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.76.1",
+    "@tanstack/react-query": "5.108.4",
     "@unicloud/ui": "1.0.0",
-    "react": "19.1.0",
-    "react-dom": "19.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "react-router": "7.6.0"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "6.6.3",
-    "@testing-library/react": "16.3.0",
-    "@testing-library/user-event": "14.6.1",
-    "@types/react": "19.1.4",
-    "@types/react-dom": "19.1.5",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.14",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "4.4.1",
     "jsdom": "26.1.0",
-    "openapi-typescript": "7.8.0",
+    "openapi-typescript": "7.13.0",
     "typescript": "5.8.3",
     "vite": "6.3.5",
     "vitest": "3.1.4"
