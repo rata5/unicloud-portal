@@ -1,7 +1,7 @@
 # Web stage: the React app (served at /app) and the @unicloud/ui package (served at /ui/v1), from
 # web/. glibc (bookworm), as on the fork: npm installs from this lockfile miss Rollup's native module
 # on musl. The Java build below copies the results in; ./mvnw verify itself never needs Node.
-FROM node:22-bookworm-slim AS web
+FROM node:26-bookworm-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 COPY web/packages/ui/package.json packages/ui/
@@ -52,7 +52,7 @@ RUN FOUND="$(jdeps --ignore-missing-deps -q --recursive --multi-release 25 --pri
         --output /jre
 
 # Run stage: plain Alpine, the trimmed runtime and the app layers
-FROM alpine:3.23
+FROM alpine:3.24
 ENV JAVA_HOME=/opt/java
 ENV PATH="$JAVA_HOME/bin:$PATH"
 COPY --from=build /jre $JAVA_HOME
